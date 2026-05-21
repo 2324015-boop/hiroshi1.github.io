@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wolf Adventure 2D - Special Actions Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1e293b;
+            font-family: 'sans-serif';
+        }
+        canvas {
+            display: block;
+            image-rendering: auto;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            text-shadow: 1px 1px 3px rgba(0,0,0,0.5);
+            pointer-events: none;
+            width: calc(100% - 40px);
+        }
+        .btn-hint {
+            background: rgba(255, 255, 255, 0.2);
+            padding: 4px 12px;
+            border-radius: 8px;
+            font-size: 0.8rem;
+            border: 1px solid rgba(255,255,255,0.4);
+            backdrop-filter: blur(4px);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .key-cap {
+            background: #fff;
+            color: #1e293b;
+            padding: 1px 6px;
+            border-radius: 4px;
+            font-weight: 900;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-overlay">
+        <div class="flex justify-between items-start">
+            <div>
+                <div class="text-3xl font-black italic tracking-tighter mb-1 text-white">WOLF ADVENTURE</div>
+                <div id="score" class="font-mono text-xl text-yellow-300 font-bold">SCORE: 000000</div>
+                <div id="health" class="w-64 h-4 bg-gray-800 rounded-full mt-3 overflow-hidden border-2 border-white/50 shadow-lg relative">
+                    <div id="health-bar" class="h-full bg-gradient-to-r from-red-500 to-orange-400 w-full transition-all"></div>
+                </div>
+            </div>
+            <div class="flex flex-col gap-2 items-end">
+                <div class="btn-hint"><span class="key-cap">Z</span> ジャンプ</div>
+                <div class="btn-hint"><span class="key-cap">X</span> 疾走（攻撃）</div>
+                <div class="btn-hint"><span class="key-cap">C</span> 遠吠え（回復）</div>
+                <div class="btn-hint"><span class="key-cap">↓</span> 空中急降下</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="screen" class="absolute inset-0 flex items-center justify-center bg-blue-900/40 backdrop-blur-sm z-10 flex-col text-white hidden">
+        <h1 id="screen-title" class="text-8xl font-black mb-8 italic tracking-tighter uppercase drop-shadow-2xl">DEFEATED</h1>
+        <button id="restart-btn" class="px-12 py-5 bg-yellow-400 text-blue-900 font-black text-xl rounded-full hover:bg-white transition-all transform hover:scale-110 shadow-[0_0_30px_rgba(255,255,255,0.5)]">
+            RETRY
+        </button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const screen = document.getElementById('screen');
+        const screenTitle = document.getElementById('screen-title');
+        const restartBtn = document.getElementById('restart-btn');
+        const healthBar = document.getElementById('health-bar');
+        const scoreElement = document.getElementById('score');
+
+        const GRAVITY = 0.7;
+        const FRICTION = 0.9;
+        const DASH_COOLDOWN = 800;
+        const HOWL_COOLDOWN = 5000;
+
+        let gameActive = true;
+        let score = 0;
+        let scrollX = 0;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        const keys = {
+            ArrowLeft: false,
+            ArrowRight: false,
+            ArrowDown: false,
+            z: false,
+            x: false,
+            c: false
+        };
+
+        window.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            if (e.key === 'ArrowLeft') keys.ArrowLeft = true;
+            if (e.key === 'ArrowRight') keys.ArrowRight = true;
+            if (e.key === 'ArrowDown') keys.ArrowDown = true;
+            if (key === 'z') keys.z = true;
+            if (key === 'x') keys.x = true;
+            if (key === 'c') keys.c = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            const key = e.key.toLowerCase();
+            if (e.key === 'ArrowLeft') keys.ArrowLeft = false;
+            if (e.key === 'ArrowRight') keys.ArrowRight = false;
+            if (e.key === 'ArrowDown') keys.ArrowDown = false;
+            if (key === 'z') keys.z = false;
+            if (key === 'x') keys.x = false;
+            if (key === 'c') keys.c = false;
+        });
+
+        const player = {
+            x: 100,
+            y: 0,
+            width: 120,
+            height: 70,
+            velX: 0,
+            velY: 0,
+            speed: 7.5,
+            jumpPower: 16.5,
+            isJumping: false,
+            health: 100,
+            facing: 1,
+            isDashing: false,
+            dashTimer: 0,
+            lastDash: 0,
+            isHowling: false,
+            howlTimer: 0,
+            lastHowl: 0,
+            isStomping: false,
+            animationFrame: 0,
+            state: 'idle',
+
+            update() {
+                if (this.isHowling) {
+                    this.howlTimer--;
+                    this.velX *= 0.5;
+                    if (this.howlTimer <= 0) this.isHowling = false;
+                    return;
+                }
+
+                // 移動ロジック
+                if (keys.ArrowRight) {
+                    this.velX = this.speed;
+                    this.facing = 1;
+                    this.state = 'run';
+                } else if (keys.ArrowLeft) {
+                    this.velX = -this.speed;
+                    this.facing = -1;
+                    this.state = 'run';
+                } else {
+                    this.velX *= FRICTION;
+                    if (Math.abs(this.velX) < 0.1) {
+                        this.velX = 0;
+                        this.state = 'idle';
+                    }
+                }
+
+                // ジャンプ
+                if (keys.z && !this.isJumping) {
+                    this.velY = -this.jumpPower;
+                    this.isJumping = true;
+                }
+
+                // 疾走 (X)
+                const now = Date.now();
+                if (keys.x && now - this.lastDash > DASH_COOLDOWN && !this.isDashing) {
+                    this.isDashing = true;
+                    this.dashTimer = 20;
+                    this.lastDash = now;
+                    this.velX = this.facing * 28;
+                }
+
+                // 急降下アタック (空中 + 下)
+                if (keys.ArrowDown && this.isJumping && !this.isStomping) {
+                    this.isStomping = true;
+                    this.velY = 25;
+                    this.velX = 0;
+                }
+
+                // 遠吠え (C)
+                if (keys.c && now - this.lastHowl > HOWL_COOLDOWN && !this.isJumping) {
+                    this.isHowling = true;
+                    this.howlTimer = 60;
+                    this.lastHowl = now;
+                    this.health = Math.min(100, this.health + 15);
+                    healthBar.style.width = `${this.health}%`;
+                    this.state = 'howl';
+                    createShockwave(this.x + this.width/2, this.y + this.height/2, '#fff', 300);
+                    // 敵をスタンさせる
+                    enemies.forEach(e => {
+                        if (Math.abs(e.x - this.x) < 500) e.stunTimer = 60;
+                    });
+                }
+
+                if (this.isDashing) {
+                    this.dashTimer--;
+                    this.state = 'dash';
+                    if (this.dashTimer <= 0) this.isDashing = false;
+                }
+
+                this.velY += GRAVITY;
+                this.x += this.velX;
+                this.y += this.velY;
+
+                if (this.isJumping) this.state = 'jump';
+
+                const groundLevel = canvas.height - 120;
+                if (this.y + this.height > groundLevel) {
+                    this.y = groundLevel - this.height;
+                    this.velY = 0;
+                    if (this.isStomping) {
+                        this.isStomping = false;
+                        createShockwave(this.x + this.width/2, groundLevel, '#fbbf24', 200);
+                        checkStompHit(this.x + this.width/2);
+                    }
+                    this.isJumping = false;
+                }
+
+                if (this.x < 0) this.x = 0;
+                this.animationFrame += (this.state === 'run' ? 0.35 : 0.1);
+            },
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x - scrollX + (this.facing === -1 ? this.width : 0), this.y);
+                ctx.scale(this.facing, 1);
+
+                const anim = Math.sin(this.animationFrame);
+                let breath = Math.sin(this.animationFrame * 0.7) * 3;
+                let headAngle = 0;
+
+                // 遠吠えポーズ
+                if (this.isHowling) {
+                    headAngle = -0.8;
+                    breath = Math.sin(Date.now() / 50) * 2;
+                }
+
+                // 特殊エフェクト描画
+                if (this.isDashing || this.isStomping) {
+                    ctx.save();
+                    ctx.shadowBlur = 30;
+                    ctx.shadowColor = this.isStomping ? '#ef4444' : '#fbbf24';
+                    ctx.globalAlpha = 0.4;
+                    ctx.fillStyle = '#fff';
+                    ctx.beginPath();
+                    ctx.roundRect(-20, 0, this.width + 40, this.height, 25);
+                    ctx.fill();
+                    ctx.restore();
+                }
+
+                // 1. 尻尾
+                ctx.fillStyle = '#475569';
+                for(let i=0; i<3; i++) {
+                    ctx.save();
+                    ctx.translate(-5, 40);
+                    ctx.rotate((this.state === 'run' ? anim * 0.4 : 0.1) + (i * 0.1));
+                    ctx.beginPath();
+                    ctx.ellipse(0, 0, 38 - i*6, 16 - i*3, 0.1, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.restore();
+                }
+
+                // 2. 足
+                ctx.strokeStyle = '#334155';
+                ctx.lineWidth = 10;
+                ctx.lineCap = 'round';
+                const runFactor = this.state === 'run' ? 24 : 3;
+                const legA = Math.sin(this.animationFrame * 1.5) * runFactor;
+                const legB = Math.cos(this.animationFrame * 1.5) * runFactor;
+
+                ctx.beginPath();
+                ctx.moveTo(35, 45);
+                ctx.lineTo(25 - (this.isHowling ? 0 : legB), 55);
+                ctx.lineTo(35 - (this.isHowling ? 0 : legB), 75);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(90, 45);
+                ctx.lineTo(100 + (this.isHowling ? 0 : legA), 55);
+                ctx.lineTo(95 + (this.isHowling ? 0 : legA), 75);
+                ctx.stroke();
+
+                // 3. 胴体
+                const bodyGrad = ctx.createLinearGradient(0, 0, 0, 60);
+                bodyGrad.addColorStop(0, '#cbd5e1');
+                bodyGrad.addColorStop(0.5, '#64748b'); 
+                bodyGrad.addColorStop(1, '#334155');
+
+                ctx.fillStyle = bodyGrad;
+                ctx.beginPath();
+                ctx.moveTo(15, 40 + breath);
+                for(let i=15; i<=105; i+=12) {
+                    ctx.lineTo(i, 15 + breath + (i%24==0 ? -6 : 0));
+                }
+                ctx.lineTo(110, 30 + breath);
+                ctx.lineTo(105, 55);
+                ctx.bezierCurveTo(80, 68, 30, 68, 15, 55);
+                ctx.closePath();
+                ctx.fill();
+
+                // 4. 首元のふさふさ
+                ctx.fillStyle = '#f8fafc';
+                ctx.beginPath();
+                ctx.moveTo(85, 20 + breath);
+                ctx.lineTo(118, 48 + breath);
+                ctx.lineTo(82, 58 + breath);
+                ctx.fill();
+
+                // 5. 頭部
+                ctx.save();
+                ctx.translate(105, 25 + breath);
+                ctx.rotate(headAngle);
+                
+                ctx.fillStyle = '#94a3b8';
+                ctx.beginPath();
+                ctx.arc(0, 0, 18, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // マズル
+                ctx.beginPath();
+                ctx.moveTo(5, -5);
+                ctx.lineTo(33, 3);
+                ctx.lineTo(27, 15);
+                ctx.lineTo(5, 10);
+                ctx.fill();
+
+                // 遠吠え時の口の開き
+                if (this.isHowling) {
+                    ctx.fillStyle = '#000';
+                    ctx.beginPath();
+                    ctx.arc(33, 3, 4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 耳
+                ctx.fillStyle = '#1e293b';
+                ctx.beginPath();
+                ctx.moveTo(-10, -10);
+                ctx.lineTo(-13, -33);
+                ctx.lineTo(5, -13);
+                ctx.fill();
+
+                // 目
+                const eyeColor = this.isHowling ? '#fff' : (this.isDashing ? '#f87171' : '#fde047');
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = eyeColor;
+                ctx.fillStyle = eyeColor;
+                ctx.beginPath();
+                ctx.moveTo(13, -1);
+                ctx.lineTo(23, 2);
+                ctx.lineTo(17, 6);
+                ctx.closePath();
+                ctx.fill();
+                
+                ctx.restore();
+
+                ctx.restore();
+            }
+        };
+
+        class Enemy {
+            constructor(x) {
+                this.x = x;
+                this.y = canvas.height - 120 - 55;
+                this.width = 65;
+                this.height = 55;
+                this.speed = 4 + Math.random() * 3;
+                this.alive = true;
+                this.bounce = 0;
+                this.stunTimer = 0;
+            }
+
+            update() {
+                if (this.stunTimer > 0) {
+                    this.stunTimer--;
+                    return;
+                }
+
+                this.x -= this.speed;
+                this.bounce = Math.sin(Date.now() / 100) * 5;
+                
+                if (this.alive && 
+                    player.x < this.x + this.width &&
+                    player.x + player.width > this.x &&
+                    player.y < this.y + this.height &&
+                    player.y + player.height > this.y) {
+                    
+                    if (player.isDashing || player.isStomping) {
+                        this.alive = false;
+                        score += 300;
+                        scoreElement.innerText = `SCORE: ${score.toString().padStart(6, '0')}`;
+                    } else {
+                        player.health -= 1.5;
+                        healthBar.style.width = `${player.health}%`;
+                        if (player.health <= 0) endGame(false);
+                    }
+                }
+            }
+
+            draw() {
+                if (!this.alive) return;
+                ctx.fillStyle = this.stunTimer > 0 ? '#6d28d9' : '#4c1d95';
+                ctx.save();
+                ctx.translate(this.x - scrollX, this.y + this.bounce);
+                ctx.beginPath();
+                ctx.roundRect(0, 0, this.width, this.height, 20);
+                ctx.fill();
+                
+                ctx.fillStyle = this.stunTimer > 0 ? '#fff' : '#ff1100';
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = 'red';
+                ctx.beginPath();
+                ctx.arc(18, 20, 5, 0, Math.PI * 2);
+                ctx.arc(47, 20, 5, 0, Math.PI * 2);
+                ctx.fill();
+                
+                if (this.stunTimer > 0) {
+                    ctx.fillStyle = "white";
+                    ctx.font = "bold 20px Arial";
+                    ctx.fillText("星", 20, -10);
+                }
+                ctx.restore();
+            }
+        }
+
+        let enemies = [];
+        let effects = [];
+        let lastEnemySpawn = 0;
+
+        function createShockwave(x, y, color, maxRadius) {
+            effects.push({
+                x, y, color, radius: 0, maxRadius, alpha: 1,
+                update() {
+                    this.radius += 10;
+                    this.alpha -= 0.02;
+                },
+                draw() {
+                    ctx.save();
+                    ctx.globalAlpha = this.alpha;
+                    ctx.strokeStyle = this.color;
+                    ctx.lineWidth = 4;
+                    ctx.beginPath();
+                    ctx.arc(this.x - scrollX, this.y, this.radius, 0, Math.PI * 2);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            });
+        }
+
+        function checkStompHit(centerX) {
+            enemies.forEach(e => {
+                if (Math.abs(e.x + e.width/2 - centerX) < 200) {
+                    e.alive = false;
+                    score += 500;
+                    scoreElement.innerText = `SCORE: ${score.toString().padStart(6, '0')}`;
+                }
+            });
+        }
+
+        function spawnEnemies() {
+            if (Date.now() - lastEnemySpawn > 1400) {
+                enemies.push(new Enemy(scrollX + canvas.width + 200));
+                lastEnemySpawn = Date.now();
+            }
+        }
+
+        const backgroundItems = Array.from({length: 45}, (_, i) => ({
+            x: i * 220,
+            h: 200 + Math.random() * 300,
+            w: 50 + Math.random() * 60,
+            depth: 0.15 + Math.random() * 0.6,
+            lightness: 40 + Math.random() * 30
+        }));
+
+        function drawBackground() {
+            const skyGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            skyGrad.addColorStop(0, '#334155');
+            skyGrad.addColorStop(0.6, '#475569');
+            skyGrad.addColorStop(1, '#64748b');
+            ctx.fillStyle = skyGrad;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            backgroundItems.forEach(item => {
+                const drawX = (item.x - scrollX * item.depth) % (canvas.width * 2.5);
+                ctx.fillStyle = `rgba(${item.lightness}, ${item.lightness + 10}, ${item.lightness + 25}, ${item.depth})`;
+                ctx.beginPath();
+                ctx.moveTo(drawX, canvas.height - 120);
+                ctx.lineTo(drawX + item.w/2, canvas.height - 120 - item.h);
+                ctx.lineTo(drawX + item.w, canvas.height - 120);
+                ctx.fill();
+            });
+
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(0, canvas.height - 120, canvas.width, 120);
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(0, canvas.height - 120, canvas.width, 8);
+        }
+
+        function endGame(victory) {
+            gameActive = false;
+            screen.classList.remove('hidden');
+            screenTitle.innerText = victory ? "QUEST CLEAR" : "DEFEATED";
+        }
+
+        function resetGame() {
+            player.x = 100;
+            player.y = 0;
+            player.health = 100;
+            player.velX = 0;
+            player.velY = 0;
+            player.isJumping = false;
+            player.isStomping = false;
+            player.isHowling = false;
+            score = 0;
+            scrollX = 0;
+            enemies = [];
+            effects = [];
+            healthBar.style.width = '100%';
+            scoreElement.innerText = `SCORE: 000000`;
+            gameActive = true;
+            screen.classList.add('hidden');
+            requestAnimationFrame(gameLoop);
+        }
+
+        restartBtn.addEventListener('click', resetGame);
+
+        function gameLoop() {
+            if (!gameActive) return;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            scrollX = player.x - 300;
+
+            drawBackground();
+            spawnEnemies();
+
+            player.update();
+            player.draw();
+
+            enemies.forEach((enemy, index) => {
+                enemy.update();
+                enemy.draw();
+                if (enemy.x < scrollX - 300) enemies.splice(index, 1);
+            });
+
+            effects.forEach((eff, index) => {
+                eff.update();
+                eff.draw();
+                if (eff.alpha <= 0) effects.splice(index, 1);
+            });
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        window.onload = () => {
+            gameLoop();
+        };
+
+    </script>
+</body>
+</html>
